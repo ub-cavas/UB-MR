@@ -43,7 +43,7 @@ namespace CAVAS.UB_MR.DT
         ComputeShader lidarModifierComputeShader;
 
         // General Parameters
-        int raysPerScan = 60_000;
+        const int initialLidarPointCapacity = 60_000;
 
         // SDF Parameters
         float maxRaytraceDistance = 100.0f;
@@ -149,7 +149,7 @@ namespace CAVAS.UB_MR.DT
                                 inAgent.name + " · " + sensor_config.name);
                         else
                         {
-                            var lidar = new LidarModifier(this, sensor_config.topic, raysPerScan,
+                            var lidar = new LidarModifier(this, sensor_config.topic, initialLidarPointCapacity,
                                 lidarModifierComputeShader, ROSNode(), qosProfile, inModule.GetSDFs());
                             lidar.UpdateSDFRaytraceParameters(maxRaytraceDistance, hitThreshold, maxIterations);
                             sensor = lidar;

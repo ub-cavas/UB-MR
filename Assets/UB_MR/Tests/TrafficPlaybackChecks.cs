@@ -284,6 +284,7 @@ namespace CAVAS.UB_MR.Tests
             shader.SetMatrix("_LocalToWorldRS", Matrix4x4.identity); shader.SetMatrix("_WorldToLocalRS", Matrix4x4.identity);
             shader.SetVector("_RayOriginWorld", origin); shader.SetFloat("_Margin", 0); shader.SetFloat("_MaxDistance", 100);
             shader.SetFloat("_HitThreshold", 0.05f); shader.SetInt("_MaxIterations", 256);
+            shader.SetInt("_PointCount", 2);
             shader.Dispatch(kernel, 1, 1, 1);
             var result = new Vector4[2]; output.GetData(result);
             Check(result[0].w == 1 && ((Vector3)result[0]).magnitude < direction.magnitude, $"GPU ray did not hit {root.name}: {result[0]}, direction={direction}, origin={origin}");

@@ -77,25 +77,50 @@ namespace CAVAS.UB_MR.DT.Sensors.Lidar
         }
 
         #region ROS2 Subscription Initialization
-        IEnumerator Subscribe_To_PCD2(string inTopicName, QualityOfServiceProfile inQoSProfile, int inCount)
+        IEnumerator Subscribe_To_PCD2(string inTopicName, QualityOfServiceProfile inQoSProfile, int initialCapacity)
         {
-            // -- Optimization: Pre-allocate the "staging" CPU Buffers --
-            this.mStaged_PCD = new Vector4[inCount];
-            this.mReadyPCD = new Vector4[inCount];
-            Debug.Log("CPU Buffers Created!");
             yield return new WaitForSeconds(0.5f);
 
-            // -- Optimization: Pre-allocate compute buffers (matched with "staging" buffers) --
-            const int inputStride = sizeof(float) * 4;
-            const int outputStride = sizeof(float) * 4;
-            this.mInput_GPU_Buffer = new ComputeBuffer(inCount, inputStride, ComputeBufferType.Structured);
-            this.mOutput_GPU_Buffer = new ComputeBuffer(inCount, outputStride, ComputeBufferType.Structured);
-            Debug.Log("GPU Buffers Created!");
+            EnsurePointCapacity(initialCapacity);
             yield return null;
 
             // LiDAR Queued for GPU Processing
             this.mPointCloudSubscriber = this.mNode.CreateSubscription<PointCloud2>(inTopicName, Receive, inQoSProfile);
             Debug.Log("Subscribed to: " + inTopicName);
+        }
+
+        // Called on the main thread before staging or dispatching a scan.
+        void EnsurePointCapacity(int pointCount)
+        {
+            int currentCapacity = mStaged_PCD?.Length ?? 0;
+            if (pointCount <= currentCapacity) return;
+
+            // Keep spare capacity for small variations in successive scan sizes.
+            long capacity = currentCapacity == 0 ? pointCount : currentCapacity;
+            while (capacity < pointCount) capacity *= 2;
+            int newCapacity = (int)Math.Min(capacity, int.MaxValue);
+
+            var staged = new Vector4[newCapacity];
+            var ready = new Vector4[newCapacity];
+            const int stride = sizeof(float) * 4;
+            var input = new ComputeBuffer(newCapacity, stride, ComputeBufferType.Structured);
+            ComputeBuffer output;
+            try
+            {
+                output = new ComputeBuffer(newCapacity, stride, ComputeBufferType.Structured);
+            }
+            catch
+            {
+                input.Release();
+                throw;
+            }
+
+            mInput_GPU_Buffer?.Release();
+            mOutput_GPU_Buffer?.Release();
+            mInput_GPU_Buffer = input;
+            mOutput_GPU_Buffer = output;
+            mStaged_PCD = staged;
+            mReadyPCD = ready;
         }
         
         public override void Publish()
@@ -379,10 +404,6 @@ namespace CAVAS.UB_MR.DT.Sensors.Lidar
             PointCloud2 originalPCD = scan.Message;
             if (!PointCloudValidation.HasCoordinates(originalPCD)) return false;
 
-            int count = (int)originalPCD.Width * (int)originalPCD.Height;
-            const int THREADS = 128; // ** MUST MATCH COMPUTE SHADER **
-            int groupsX = (count + THREADS - 1) / THREADS;
-
             List<SDFTexture> activeSDFs = GetActiveSDFs(inTransform);
             if (activeSDFs.Count == 0)
             {
@@ -390,16 +411,18 @@ namespace CAVAS.UB_MR.DT.Sensors.Lidar
                 return true;
             }
 
-            // Reject oversized scans before staging into the fixed configured buffers.
-            if ((long)originalPCD.Width * originalPCD.Height > (mStaged_PCD?.Length ?? 0) ||
-                mInput_GPU_Buffer == null || mOutput_GPU_Buffer == null) return false;
+            int count = (int)originalPCD.Width * (int)originalPCD.Height;
+            EnsurePointCapacity(count);
+            const int THREADS = 128; // ** MUST MATCH COMPUTE SHADER **
+            int groupsX = (count + THREADS - 1) / THREADS;
 
             // -- Update GPU cached transforms of the LiDAR --
             UpdateLidarTransforms(inTransform);
+            this.mLiDARComputeShader.SetInt("_PointCount", count);
 
             // -- Prepare GPU data buffers with new data --
             StagePCD(originalPCD); // (atomically) updates this.mStaged_PCD
-            this.mInput_GPU_Buffer.SetData(this.mStaged_PCD);
+            this.mInput_GPU_Buffer.SetData(this.mStaged_PCD, managedBufferStartIndex: 0, computeBufferStartIndex: 0, count: count);
 
             ComputeBuffer currentBuffer = this.mInput_GPU_Buffer;
             ComputeBuffer nextBuffer = this.mOutput_GPU_Buffer;
