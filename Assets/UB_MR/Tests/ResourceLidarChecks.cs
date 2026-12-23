@@ -7,6 +7,7 @@ using CAVAS.UB_MR.DT.Sensors.Lidar;
 using CAVAS.UB_MR.Telemetry;
 using ROS2;
 using sensor_msgs.msg;
+using UnityEngine;
 
 namespace CAVAS.UB_MR.Tests
 {
@@ -24,6 +25,8 @@ namespace CAVAS.UB_MR.Tests
         }
         static void Set(object instance, string name, object value) => instance.GetType()
             .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance).SetValue(instance, value);
+        static T Get<T>(LidarModifier modifier, string name) => (T)typeof(LidarModifier)
+            .GetField(name, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(modifier);
         static void Receive(LidarModifier modifier, PointCloud2 message) => typeof(LidarModifier)
             .GetMethod("Receive", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(modifier, new object[] { message });
         static void Check(bool condition, string message) => ResourceTelemetryChecks.Check(condition, message);
@@ -39,19 +42,30 @@ namespace CAVAS.UB_MR.Tests
             Data = new byte[] { value, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 8, 9, 10 }
         };
 
+        static LidarModifier CreateModifier(Publisher publisher, IMonotonicClock clock, params SDFTexture[] sdfs)
+        {
+            // Exercise the modifier without creating a ROS node.
+            var modifier = (LidarModifier)FormatterServices.GetUninitializedObject(typeof(LidarModifier));
+            Set(modifier, "clock", clock);
+            Set(modifier, "mInput_PCD_Queue", new ConcurrentQueue<TimedMessage<PointCloud2>>());
+            Set(modifier, "mOutput_PCD_Queue", new ConcurrentQueue<TimedMessage<PointCloud2>>());
+            Set(modifier, "_staged_lock", new object());
+            Set(modifier, "_ready_lock", new object());
+            Set(modifier, "mActiveSDFs", new List<SDFTexture>());
+            Set(modifier, "mWarnedInvalidSDFIndices", new HashSet<int>());
+            Set(modifier, "mSDFs", sdfs);
+            Set(modifier, "mPointCloudPublisher", publisher);
+            return modifier;
+        }
+
         public static void Run()
         {
             var clock = new ResourceTelemetryChecks.Clock();
             using var telemetry = new ResourceTelemetry(clock);
             using var timing = telemetry.RegisterLidar("test");
             var publisher = new Publisher();
-            // Supply the managed pipeline state without creating a ROS node or GPU resources.
-            var modifier = (LidarModifier)FormatterServices.GetUninitializedObject(typeof(LidarModifier));
-            Set(modifier, "telemetry", telemetry); Set(modifier, "timing", timing); Set(modifier, "clock", clock);
-            Set(modifier, "mInput_PCD_Queue", new ConcurrentQueue<TimedMessage<PointCloud2>>());
-            Set(modifier, "mOutput_PCD_Queue", new ConcurrentQueue<TimedMessage<PointCloud2>>());
-            Set(modifier, "mActiveSDFs", new List<SDFTexture>()); Set(modifier, "mSDFs", Array.Empty<SDFTexture>());
-            Set(modifier, "mPointCloudPublisher", publisher);
+            var modifier = CreateModifier(publisher, clock);
+            Set(modifier, "telemetry", telemetry); Set(modifier, "timing", timing);
             Check(!modifier.TryModify(null), "Empty queue processed a scan");
             clock.Now = 1; Receive(modifier, Scan(1));
             clock.Now = 2; Receive(modifier, Scan(2));
@@ -82,6 +96,72 @@ namespace CAVAS.UB_MR.Tests
             Check(!PointCloudValidation.HasCoordinates(invalid), "Overflowing scan dimensions accepted");
             Check(timing.Snapshot().ReceiveToPublish.SampleTime == sample.ReceiveToPublish.SampleTime,
                 "Invalid scan altered timing history");
+        }
+
+        public static void CheckFullScans(ComputeShader shader, Texture3D texture)
+        {
+            var sensor = new GameObject("LiDAR scan check");
+            LidarModifier modifier = null;
+            try
+            {
+                var volume = new GameObject("Virtual sphere").AddComponent<SDFTexture>();
+                volume.transform.SetParent(sensor.transform);
+                volume.transform.localPosition = new Vector3(0, 0, 5);
+                volume.transform.localScale = Vector3.one * 2;
+                volume.sdf = texture;
+                var publisher = new Publisher();
+                modifier = CreateModifier(publisher, MonotonicClock.Instance, volume);
+                Set(modifier, "mLiDARComputeShader", shader);
+                Set(modifier, "mKernel", shader.FindKernel("SDFRaymarch"));
+                modifier.UpdateSDFRaytraceParameters(100f, 0.001f, 128, 0f);
+                typeof(LidarModifier).GetMethod("EnsureCapacity", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(modifier, new object[] { 60_000 });
+
+                var initialInput = Get<ComputeBuffer>(modifier, "mInput_GPU_Buffer");
+                CheckFullScan(modifier, publisher, sensor.transform, 56_493);
+                Check(ReferenceEquals(initialInput, Get<ComputeBuffer>(modifier, "mInput_GPU_Buffer")),
+                    "Scan within the initial capacity reallocated the GPU buffer");
+
+                CheckFullScan(modifier, publisher, sensor.transform, 156_165);
+                var grownInput = Get<ComputeBuffer>(modifier, "mInput_GPU_Buffer");
+                var grownOutput = Get<ComputeBuffer>(modifier, "mOutput_GPU_Buffer");
+                Check(grownInput.count >= 156_499 && grownOutput.count == grownInput.count,
+                    "GPU buffers did not grow with spare capacity");
+                CheckFullScan(modifier, publisher, sensor.transform, 156_499);
+                CheckFullScan(modifier, publisher, sensor.transform, 129);
+                Check(ReferenceEquals(grownInput, Get<ComputeBuffer>(modifier, "mInput_GPU_Buffer")) &&
+                    ReferenceEquals(grownOutput, Get<ComputeBuffer>(modifier, "mOutput_GPU_Buffer")),
+                    "Subsequent scans did not reuse both grown GPU buffers");
+            }
+            finally
+            {
+                modifier?.CleanUp();
+                UnityEngine.Object.DestroyImmediate(sensor);
+            }
+        }
+
+        static void CheckFullScan(LidarModifier modifier, Publisher publisher, Transform transform, int count)
+        {
+            const int pointStep = 16;
+            var scan = Scan(0);
+            scan.Width = (uint)count;
+            scan.Row_step = (uint)(count * pointStep);
+            scan.Is_bigendian = !BitConverter.IsLittleEndian;
+            var data = new byte[count * pointStep];
+            int lastPoint = (count - 1) * pointStep;
+            // ROS x is Unity z. The last ray crosses the sphere.
+            Buffer.BlockCopy(new[] { 10f, -0.1f, 0.1f }, 0, data, lastPoint, 3 * sizeof(float));
+            data[lastPoint + 12] = 42;
+            scan.Data = data;
+
+            Receive(modifier, scan);
+            Check(modifier.TryModify(transform), $"Active SDF rejected scan with {count} points");
+            modifier.Publish();
+            Check(ReferenceEquals(scan, publisher.Message) && scan.Width == (uint)count && scan.Data.Length == count * pointStep,
+                $"Publication lost points from the {count}-point scan");
+            float hit = BitConverter.ToSingle(scan.Data, lastPoint);
+            Check(hit > 4.4f && hit < 4.7f && scan.Data[lastPoint + 12] == 42,
+                $"Last point in {count}-point scan was not modified correctly");
         }
     }
 }

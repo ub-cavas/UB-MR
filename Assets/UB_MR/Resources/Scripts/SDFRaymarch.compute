@@ -3,6 +3,7 @@
 
 StructuredBuffer<float4> _Points; // in: current best point along the ray (LOCAL to object),
 RWStructuredBuffer<float4> _ModifiedPoints; //out: hit position (world.xyz), hit (w)
+uint _PointCount;
 
 float4x4 _WorldToSDFSpace;
 float4x4 _SDFToWorldSpace;
@@ -39,9 +40,7 @@ bool RayBoxUnit(float3 rayOrigin, float3 rayDirection, out float tEnter, out flo
 [numthreads(THREADS,1,1)]
 void SDFRaymarch (uint3 id : SV_DispatchThreadID)
 {
-    uint count, stride;
-    _Points.GetDimensions(count, stride);
-    if (id.x >= count) return;
+    if (id.x >= _PointCount) return;
 
     // Direction in OBJECT-LOCAL space
     float4 currentPoint = _Points[id.x];

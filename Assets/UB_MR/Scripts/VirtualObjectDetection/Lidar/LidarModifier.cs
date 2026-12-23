@@ -89,7 +89,7 @@ namespace CAVAS.UB_MR.DT.Sensors.Lidar
             this.mPointCloudSubscriber = this.mNode.CreateSubscription<PointCloud2>(inTopicName, Receive, inQoSProfile);
             Debug.Log("Subscribed to: " + inTopicName);
         }
-        
+
         public override void Publish()
         {
             if (disposed) return;
@@ -371,10 +371,6 @@ namespace CAVAS.UB_MR.DT.Sensors.Lidar
             PointCloud2 originalPCD = scan.Message;
             if (!PointCloudValidation.HasCoordinates(originalPCD)) return false;
 
-            int count = (int)originalPCD.Width * (int)originalPCD.Height;
-            const int THREADS = 128; // ** MUST MATCH COMPUTE SHADER **
-            int groupsX = (count + THREADS - 1) / THREADS;
-
             List<SDFTexture> activeSDFs = GetActiveSDFs(inTransform);
             if (activeSDFs.Count == 0)
             {
@@ -382,11 +378,15 @@ namespace CAVAS.UB_MR.DT.Sensors.Lidar
                 return true;
             }
 
+            int count = (int)originalPCD.Width * (int)originalPCD.Height;
             // Grow the CPU/GPU buffers if this scan is larger than any seen so far.
             EnsureCapacity(count);
+            const int THREADS = 128; // ** MUST MATCH COMPUTE SHADER **
+            int groupsX = (count + THREADS - 1) / THREADS;
 
             // -- Update GPU cached transforms of the LiDAR --
             UpdateLidarTransforms(inTransform);
+            this.mLiDARComputeShader.SetInt("_PointCount", count);
 
             // -- Prepare GPU data buffers with new data --
             StagePCD(originalPCD); // (atomically) updates this.mStaged_PCD

@@ -31,7 +31,7 @@
     }
   },
   "recognition": {
-    "mode": "BoundingBoxInjection",
+    "mode": "LidarModification",
     "boundingBoxTopic": "/virtual_obstacles",
     "publishRateHz": 30.0,
     "detectionRadiusMeters": 1000.0,

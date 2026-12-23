@@ -52,9 +52,11 @@ namespace CAVAS.UB_MR.Tests
                 texture.SetPixelData(distances, 0);
                 texture.Apply();
                 var points = new[] { new Vector4(0.1f, 0.1f, 10, 0), new Vector4(10, 0.1f, 0.1f, 0) };
-                input = new ComputeBuffer(2, 16);
-                output = new ComputeBuffer(2, 16);
+                var spare = new Vector4(1, 2, 3, 4);
+                input = new ComputeBuffer(3, 16);
+                output = new ComputeBuffer(3, 16);
                 input.SetData(points);
+                output.SetData(new[] { Vector4.zero, Vector4.zero, spare });
                 int kernel = shader.FindKernel("SDFRaymarch");
                 shader.SetBuffer(kernel, "_Points", input);
                 shader.SetBuffer(kernel, "_ModifiedPoints", output);
@@ -70,12 +72,15 @@ namespace CAVAS.UB_MR.Tests
                 shader.SetFloat("_MaxDistance", 100);
                 shader.SetFloat("_HitThreshold", 0.001f);
                 shader.SetInt("_MaxIterations", 128);
+                shader.SetInt("_PointCount", points.Length);
                 shader.Dispatch(kernel, 1, 1, 1);
-                var result = new Vector4[2];
+                var result = new Vector4[3];
                 output.GetData(result);
                 Check(result[0].z > 4.4f && result[0].z < 4.7f && result[0].w == 1,
                     "GPU SDF ray did not hit the virtual sphere: " + result[0]);
                 Check(result[1] == points[1], "GPU changed a ray that missed the virtual sphere.");
+                Check(result[2] == spare, "GPU wrote past the scan into spare capacity.");
+                ResourceLidarChecks.CheckFullScans(shader, texture);
                 // Exercise VirtualObject's actual fallback allocation without a Module.
                 ConfigurationManager.SetActiveAgent(new Config.Agent { recognition = new VirtualObjectRecognitionSettings
                     { mode = VirtualObjectRecognitionMode.LidarModificationAndBoundingBoxInjection } });
@@ -94,7 +99,7 @@ namespace CAVAS.UB_MR.Tests
                     Check(generator.enabled && sdf.sdf is RenderTexture, "Combined fallback did not allocate real SDF texture.");
                 }
                 finally { UnityEngine.Object.DestroyImmediate(root); ConfigurationManager.SetActiveAgent(null); }
-                Debug.Log("UB-MR GPU checks PASSED: SDF hit shortens scan ray; miss preserves original point.");
+                Debug.Log("UB-MR GPU checks PASSED: SDF hit and miss, full scan publishing, buffer reuse, and combined fallback SDF allocation.");
             }
             catch (Exception exception)
             {
