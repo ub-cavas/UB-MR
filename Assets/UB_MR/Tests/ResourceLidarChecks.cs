@@ -114,7 +114,7 @@ namespace CAVAS.UB_MR.Tests
                 Set(modifier, "mLiDARComputeShader", shader);
                 Set(modifier, "mKernel", shader.FindKernel("SDFRaymarch"));
                 modifier.UpdateSDFRaytraceParameters(100f, 0.001f, 128, 0f);
-                typeof(LidarModifier).GetMethod("EnsurePointCapacity", BindingFlags.NonPublic | BindingFlags.Instance)
+                typeof(LidarModifier).GetMethod("EnsureCapacity", BindingFlags.NonPublic | BindingFlags.Instance)
                     .Invoke(modifier, new object[] { 60_000 });
 
                 var initialInput = Get<ComputeBuffer>(modifier, "mInput_GPU_Buffer");
